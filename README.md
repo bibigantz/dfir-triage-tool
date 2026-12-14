@@ -1,193 +1,309 @@
 # DFIR Dead-Box / Attached-Disk Triage Tool
 
-A light-mode, high-contrast desktop GUI for triaging an attached/mounted
+A clean, light-mode desktop application for triaging an attached/mounted
 target disk (dead-box HDD/SSD, mounted VHD, or mounted forensic image) in a
 DFIR / incident-response context. It discovers volumes, auto-detects
-AV/EDR products, runs an incident-specific collection profile into a
-structured, hashed, reportable case folder, applies 100% offline
-deterministic search/filter criteria against what was collected, and can
-optionally call out to a locally bundled Sysinternals Suite for deeper
-persistence/signature/string analysis.
+AV/EDR products, runs one of 8 incident-specific collection profiles into
+a structured, hashed, reportable case folder, applies a 100% offline
+deterministic search/filter engine against what was collected, can call
+out to a locally bundled Sysinternals Suite, and lets you dig further
+after the fact with a post-collection Deep Search over Prefetch, `.evtx`,
+and exported text artifacts.
 
 **No AI/ML/LLM involvement and no network calls anywhere in this tool.**
 All matching is exact/substring, wildcard (`*`, `?`), or regex string
 matching plus arithmetic time-window comparisons.
 
+## Screenshots
+
+| Target & Case | Categories & Sysinternals |
+|---|---|
+| ![Target & Case](docs/screenshots/target-and-case.png) | ![Categories & Sysinternals](docs/screenshots/categories-sysinternals.png) |
+
+| Results Dashboard |
+|---|
+| ![Dashboard](docs/screenshots/dashboard.png) |
+
+## UI design
+
+The desktop UI is built with **PySide6** (Qt for Python), styled with a
+custom stylesheet rather than any default widget theme: strict light
+mode, an off-white canvas, white "card" surfaces separated by hairline
+1px borders (never heavy drop shadows), one deliberate accent color used
+only for primary actions and active states, muted (not neon) semantic
+status colors, a 4px spacing grid, the system UI font for chrome and a
+monospace font for paths/hashes/Event IDs/logs, and a small
+hand-authored set of uniform 1.75px-stroke line icons (no emoji, no
+external icon fonts, no CDN).
+
+PySide6 was chosen over a local-web-view approach (`pywebview` +
+WebView2) deliberately: WebView2 is **not** guaranteed present on locked-
+down or server-class analyst workstations (confirmed absent on the
+Windows Server 2019 box this was built on), and bundling/installing it
+would require either internet access or an admin-elevated install step -
+exactly what this tool is trying to avoid. PySide6 bundles its own
+renderer entirely inside the `.exe`, so it runs anywhere, offline, with
+no system dependency.
+
+The UI is a thin presentation layer only (`dfir_tool/ui/`) - every button
+calls into plain-Python backend modules (`dfir_tool/*.py`) that have no
+knowledge of Qt and can be used/tested headlessly on their own.
+
 ## Requirements
 
 - Windows (uses the Win32 API for drive enumeration and `ntdll.dll` for
-  Prefetch decompression - see Deep Search below).
-- Python 3.9+ with Tkinter (included in the standard CPython installer).
-- Optional: `pip install python-evtx` for the Tab 5 `.evtx` deep search
-  feature only - see `requirements.txt`. Everything else uses only the
-  standard library.
+  Prefetch decompression).
+- Python 3.9+ and `pip install -r requirements.txt` (PySide6, and
+  `python-evtx` for the `.evtx` Deep Search feature only) - or just run
+  the standalone `.exe` from Releases, which needs neither.
 - Optional: a local copy of the Sysinternals Suite dropped into the
-  `Sysinternals/` folder next to `main.py` (see below).
+  `Sysinternals/` folder next to the app (see below).
 
 ## Running
 
 ```
+pip install -r requirements.txt
 python main.py
 ```
 
-Run as the same (or higher) privilege level you'd normally use to read the
-attached target disk. Administrator rights are typically required to read
-`SAM`/`SECURITY` hives and some protected files even on an attached,
-not-currently-booted volume.
+Run as the same (or higher) privilege level you'd normally use to read
+the attached target disk. Administrator rights are typically required to
+read `SAM`/`SECURITY` hives and some protected files even on an
+attached, not-currently-booted volume.
 
-## Using the tool
+---
 
-The GUI is organized into five tabs:
+## Everything this tool can do
 
-### 1. Target & Case
-- **Target Disk / Drive** - lists currently visible volumes and flags the
-  host OS drive (`%SystemDrive%`) so you don't accidentally triage the
-  machine the tool itself is running on. Select the attached/target
-  volume, or use "Browse Custom Path / Mounted Image..." for a target
-  mounted as a folder (E01, VHD, etc. without its own drive letter). The
-  tool checks for `Windows`, `Users`, `ProgramData`, `Program Files` to
-  confirm it looks like a Windows OS volume.
-- **Output Case Folder** - pick a base folder; the tool creates a new
-  `Case_<CaseID>_<timestamp>` subfolder there for every run.
-- **Incident Type** - one of 7 tailored profiles, or `Custom Hunt`:
-  - `Malware / Virus`
-  - `Unauthorized Device Connection`
-  - `Network & Domain Cross-Check`
-  - `Persistence / Autoruns`
-  - `Credential & Lateral Movement`
-  - `Data Staging & Exfiltration`
-  - `Software / Config Change`
-  - `Custom Hunt` - union of every category above, nothing pre-selected,
-    for an analyst-defined ad-hoc hunt.
+### 1. Attached target disk discovery
+- Enumerates every currently visible local volume (drive letter, type,
+  label, filesystem, total/free size) and flags whichever one is the
+  **host OS drive** (`%SystemDrive%`), warning before you triage the
+  machine the tool itself is running on.
+- "Browse Custom Path / Mounted Image..." for targets without their own
+  drive letter (E01 mounted via a forensic imaging tool, a VHD, etc).
+- Validates the target looks like a Windows OS volume by checking for
+  `Windows`, `Users`, `ProgramData`, `Program Files` (3 of 4 required).
+- 100% read-only: never writes into the target disk, never loads a
+  hive into the live Windows registry (no `REG LOAD`) - the one
+  documented exception being Autoruns' own `-z` offline mechanism (see
+  Sysinternals section below), which is Autoruns' own established way of
+  analyzing an offline Windows installation, not something this tool
+  implements itself.
 
-### 2. Search & Filters (offline, deterministic)
-- **Time Window & Temporal Filtering** - Start/End Date + Time, a target
-  machine timezone offset, and a +/- buffer (minutes or hours). Any
-  collected file whose preserved modified-time falls inside the window is
-  tagged `time_window` in the match results.
-- **Threat / Suspect / Related Entities** - Suspect/Threat Name, Related
-  IOCs (hashes, IPs, domains, mutexes, registry keys, task names, CLSIDs,
-  usernames - comma or newline separated), and Target Paths/Folders.
-- **Pattern Matching Mode** - Exact/Substring, Wildcard (`*`, `?`), or
-  Regex; applies uniformly to every term above.
-- **Network & Domain Cross-Check inputs** - Expected domain, Rogue domain,
-  and additional IPs/subnets/UNC paths. If both Expected and Rogue are
-  filled in, any single collected file referencing both is flagged as a
-  cross-correlation alert.
-- **Profile-Specific Inputs** - fields that change with the selected
-  profile (e.g. C2 endpoint for Malware/Virus; device/vendor/serial
-  keyword, target user, and transferred-file extensions for Unauthorized
-  Device Connection; archive/sensitive extensions for Data Staging, etc).
+### 2. Automatic AV / EDR detection
+Filesystem-marker based (so it never needs elevated hive access just to
+identify what's installed). For each of the 9 vendors below, the exact
+quarantine/log path is also collected whenever it exists on disk - even
+if the product has since been partially uninstalled:
 
-Matching runs after collection, against the files actually collected (not
-the whole disk). Matches are exported into `Matched_Findings/` and
-summarized in `Investigation_Summary.txt` with hit counts per term and the
-top matching paths.
+| Vendor | Quarantine / log paths collected |
+|---|---|
+| Microsoft Defender | `Quarantine`, `Scans\History`, `Support` under `ProgramData\Microsoft\Windows Defender` |
+| CrowdStrike Falcon | `Program Files\CrowdStrike\Quarantine`, `Windows\System32\drivers\CrowdStrike` |
+| SentinelOne | `Program Files\SentinelOne\Quarantine`, `ProgramData\Sentinel` |
+| ESET | `ProgramData\ESET\ESET Security\Quarantine` and `\Logs` |
+| Kaspersky | `ProgramData\Kaspersky Lab` |
+| Trend Micro | `ProgramData\Trend Micro` |
+| Sophos | `ProgramData\Sophos\Sophos Anti-Virus\INFECTED` and `\Logs` |
+| McAfee / Trellix | `ProgramData\McAfee\Quarantine`, `ProgramData\McAfee\Endpoint Security\Logs` |
+| Bitdefender | `ProgramData\Bitdefender\Endpoint Security\Quarantine` and `\Logs` |
 
-### 3. Categories & Sysinternals
-- **Artifact Categories** - toggle which categories to actually collect;
-  defaults to "all" for a built-in profile, "none" for `Custom Hunt`.
-- **Sysinternals status** - shows which of `autorunsc`, `sigcheck`,
-  `strings` were found in the bundled `Sysinternals/` folder (64-bit
-  preferred, 32-bit fallback), with checkboxes to enable each:
-  - **autorunsc** runs in offline (`-z`) mode against the target disk's
-    `Windows` directory and each discovered user profile (up to 5), for
-    full autostart enumeration (Run/RunOnce, Services, Scheduled Tasks,
-    Startup, WMI, Drivers, etc.) beyond what raw hive collection alone
-    gives you. Output CSV goes to `08_Sysinternals/`.
-  - **sigcheck** checks digital signature/publisher/hash on up to 10
-    matched `.exe`/`.dll`/`.sys`/`.scr`/`.ocx` files.
-  - **strings** extracts ASCII + Unicode strings from up to 10 matched
-    files (<= 5 MB each) without executing them.
+### 3. Eight incident collection profiles
 
-  Any tool that's missing is simply skipped (checkbox disabled) - nothing
-  else in the run depends on it.
+Each profile collects a tailored set of artifacts into numbered case
+subfolders. Registry hives are always copied as raw files (never loaded
+into the registry).
 
-### 4. Run & Results
-Click **Start Collection**; progress streams into the log panel. When
-finished, use **Open Summary in Notepad** / **Open Output Folder**.
+**`Malware / Virus`**
+- Execution & Process History: Prefetch (`*.pf`), `Amcache.hve`,
+  `RecentFileCache.bcf`, 12 event logs (Sysmon, Security, System,
+  Defender, PowerShell x2, TaskScheduler, DNS-Client, SMBClient,
+  TerminalServices LocalSessionManager/RDPClient, Application).
+- Persistence & Autoruns Locations: `SOFTWARE`/`SYSTEM`/`SAM`/`SECURITY`/
+  `DEFAULT` hives, per-user `NTUSER.DAT`/`UsrClass.dat`, Scheduled Tasks
+  (`System32\Tasks` + legacy `Windows\Tasks`), WMI Repository, Startup
+  folders (all-users + per-user).
+- Suspicious Staging & Web Artifacts: `Windows\Temp`, per-user Temp,
+  per-user Downloads, Chrome/Edge History+Downloads DB.
 
-### 5. Deep Search (Post-Collection)
-Available at any time once a target disk and an existing case folder are
-selected (defaults to the case just completed, or browse to an older
-one) - lets you expand a case and query inside what's already been
-collected, without re-running or disturbing the original collection.
+**`Unauthorized Device Connection`**
+- Hardware & Driver Install Logs: `setupapi.dev.log`,
+  `setupapi.setup.log`, 9 event logs (DriverFrameworks-UserMode,
+  Kernel-PnP Configuration + Driver Watchdog, Security, System, Firewall,
+  DNS-Client, SMBServer, SMBClient).
+- USB/Hardware Registry Hives: all 5 system hives + per-user hives.
+- Execution Traces Around Connection Window: Prefetch, `Amcache.hve`.
+- Newly Added User Files (inventory): per-user Desktop/Documents/
+  Downloads.
 
-**Export More Logs / Artifacts** - check off any additional `.evtx`
-presets (PowerShell, TaskScheduler, SMBClient, DNS-Client, WMI-Activity,
-CodeIntegrity, AppLocker, SmartScreen, etc. - not always pulled in by a
-minimal profile), browse to specific extra `.evtx` files, check off
-quick-add artifacts (Prefetch folder, setupapi logs, `drivers\etc`,
-registry hives, Amcache, WMI Repository, Scheduled Tasks), or type a
-custom relative/absolute path - then **Export Selected Logs / Artifacts**.
-Every exported file is hashed and appended to `Collection_Manifest.csv`
-(it never overwrites prior manifest rows), and a new
-"ADDITIONAL LOGS & ARTIFACTS EXPORTED" section is appended to
-`Investigation_Summary.txt`.
+**`Network & Domain Cross-Check`**
+- Network & Domain Configuration: all 5 system hives, `hosts`,
+  `lmhosts.sam`, `networks`.
+- Network & Domain Event Logs: 11 event logs (DNS-Client,
+  NetworkProfile, Netlogon, Directory Service, Security, System,
+  SMBServer, SMBClient, TerminalServices-RDPClient, Wired-AutoConfig,
+  WLAN-AutoConfig).
+- Browser & UNC References: Chrome/Edge History+Downloads DB, per-user
+  `Recent` (jump lists/shortcuts/UNC references).
+- Plus GUI inputs for Expected Domain / Rogue Domain / additional IPs,
+  subnets, DNS/SMB/UNC references, cross-correlated against everything
+  collected (see Search & Filter Engine below).
 
-**Deep Offline Search & Filter** - queries *inside* what's been
-collected:
-- **Prefetch (`.pf`)** - filter by process/executable name (filename and
-  the stable executable-name header field) and/or a referenced path/DLL
-  substring, with an optional time window matched against the best-effort
-  parsed last-run-time (falling back to the file's own modified time).
-- **Event Viewer (`.evtx`)** - filter by process/exe/command-line/image
-  path, a general keyword/IOC/user/IP/domain/service/share term, specific
-  Event ID(s) (comma-separated, e.g. `4624,4688,4104`), and/or a time
-  window - all combined with AND semantics (each filter you set must
-  match). Optionally also search the target disk's *live* `.evtx` files
-  directly, in addition to whatever was already exported into the case.
-- **Other artifacts** - the same term matching applied to already-exported
-  plain-text artifacts: `setupapi.dev.log`/`setupapi.setup.log`,
-  `autorunsc`/`sigcheck`/`strings` outputs, the `hosts` file, and the
-  manifest itself.
-- **Search Across All Exported Artifacts** - one unified term box that's
-  folded into all three searches above at once, so a single process name
-  or IOC is traced across Prefetch, Event Viewer, and everything else in
-  one pass.
-- Pattern mode (Exact/Substring, Wildcard, Regex) and case sensitivity are
-  independent of tab 2's settings. Runs in a background thread with a live
-  hit counter, progress log, and a **Cancel** button that stops after the
-  current file/record.
+**`Persistence / Autoruns`**
+- Persistence Registry Hives (Run/RunOnce/Winlogon/AppInit/IFEO/
+  Services): all 5 system hives + per-user hives.
+- Scheduled Tasks & Startup Folders: `System32\Tasks`, legacy
+  `Windows\Tasks`, all-users + per-user Startup folders.
+- WMI Repository & Execution Traces: WMI Repository, Prefetch,
+  `Amcache.hve`, 4 event logs (Sysmon, TaskScheduler, WMI-Activity,
+  System).
 
-Results are written to `09_Deep_Search_Results/Run_<timestamp>/`
-(`prefetch_matches/`, `evtx_matches/`, `other_artifact_matches/`, plus a
-`deep_search_criteria.txt` snapshot of exactly what was searched), matched
-files are hashed and appended to the manifest, and a
-"POST-COLLECTION LOGS & DEEP SEARCH FINDINGS" section is appended to
-`Investigation_Summary.txt` with hit counts per source, top matches, and
-the results folder path.
+**`Credential & Lateral Movement`**
+- Logon & Authentication Event Logs: 8 event logs (Security, System,
+  TerminalServices-LocalSessionManager/RDPClient,
+  RemoteDesktopServices-RdpCoreTS, WinRM, PowerShell x2).
+- Network Share / Firewall Logs: SMBClient, SMBServer, Windows Firewall.
+- Credential & SAM/Security Hives: all 5 system hives + per-user hives.
+- Execution Traces of Remote-Access/Admin Tools: Prefetch, `Amcache.hve`.
 
-## Bundled Sysinternals Suite
+**`Data Staging & Exfiltration`**
+- Staging & User Profile Folders: per-user Desktop/Documents/Downloads/
+  Temp, `Windows\Temp` - filterable by a customizable extension list
+  (default `.7z,.rar,.zip,.cab,.pst,.kdbx,.xlsx,.pdf,.sql,.bak`) and time
+  window via the Search & Filter Engine.
+- Removable/Network/Cloud Transfer Indicators: all 5 system hives,
+  Chrome/Edge History+Downloads DB, 4 event logs (DNS-Client, Firewall,
+  SMBClient, SMBServer).
+- USB/Device Transfer Indicators: `setupapi.dev.log`.
 
-Drop the official Sysinternals Suite executables directly into the
-`Sysinternals/` folder next to `main.py` (see
-`Sysinternals/PLACE_SYSINTERNALS_BINARIES_HERE.txt`). At minimum:
+**`Software / Config Change`**
+- Install/Uninstall Registry Evidence: all 5 system hives + per-user
+  hives (Uninstall keys, `WOW6432Node`, per-user Uninstall).
+- Program Directories & Driver Install Logs: `setupapi.dev.log`,
+  `setupapi.setup.log`.
+- Security Control / Policy Tampering Event Logs: Security, System,
+  Windows Defender, Windows Firewall.
 
-```
-Sysinternals/
-  autorunsc64.exe   (or autorunsc.exe)
-  sigcheck64.exe    (or sigcheck.exe)
-  strings64.exe     (or strings.exe)
-```
+**`Custom Hunt`**
+- The union of every category above, nothing pre-selected - analyst picks
+  exactly what to collect, with the full Search & Filter Engine applied
+  freeform.
 
-This tool does not download or bundle these binaries itself - get them
-directly from Microsoft's Sysinternals site. Every invocation passes
-`-accepteula` and enforces a timeout; if a 64-bit binary fails to launch
-(e.g. wrong host architecture), the 32-bit fallback is tried automatically.
+### 4. Offline, deterministic Search & Filter Engine
+Runs after collection, against what was actually collected:
+- **Time window**: Start/End Date + Time, a target-machine timezone
+  offset (-12:00 to +14:00), and a +/- buffer (minutes/hours), compared
+  against each file's preserved modified-time.
+- **Suspect/Threat Name**, **Related IOCs** (hashes, IPs, domains,
+  mutexes, registry keys, task names, CLSIDs, usernames), **Target
+  Paths/Folders** - comma or newline separated, each becomes a search
+  term matched against both file paths and byte-level file content
+  (ASCII + a NUL-stripped UTF-16LE approximation, so it finds strings
+  inside binary hives/evtx files too).
+- **Pattern Matching Mode**: Exact/Substring, Wildcard (`*`, `?`), or
+  Regex - applies uniformly to every term.
+- **Network & Domain Cross-Check**: Expected Domain / Rogue Domain /
+  additional IPs-subnets-UNC; any single file referencing both Expected
+  and Rogue is flagged as a **cross-correlation alert**.
+- **Profile-specific extra fields**: C2 IP:Port/Domain (Malware/Virus);
+  Device/Vendor/Serial keyword, Target User, Transferred File Extensions
+  (Unauthorized Device Connection); Source/Destination Host or IP,
+  Username (Credential & Lateral Movement); Archive/Sensitive File
+  Extensions (Data Staging & Exfiltration); Tool/Publisher Name keyword
+  (Software/Config Change).
+- Matches are exported into `Matched_Findings/` and summarized with hit
+  counts per term and the top matching paths.
+- **Deduplication**: if more than one category wants the same underlying
+  file (common once profiles overlap, or with Custom Hunt), it's only
+  actually read/hashed once.
 
-**Autoruns caveat:** Autoruns' own offline (`-z`) analysis mode works by
-briefly loading the target disk's hives through the standard Win32
-registry API and unloading them when done - this is Autoruns' documented
-mechanism for analyzing an offline/dead-box Windows installation, not
-something this tool implements itself. It is a brief, tool-managed
-registry interaction on the host, not a modification of the target disk.
-If it fails for any reason (missing tool, bad target path, locked hive),
-the run falls back to the raw hive files already collected under
-`03_Registry_Hives` and logs the caveat into `Investigation_Summary.txt`.
+### 5. Bundled Sysinternals Suite integration (optional, local-only)
+Resolves a `Sysinternals/` folder next to the app (64-bit binaries
+preferred, 32-bit fallback), reports FOUND/NOT FOUND per tool, and
+degrades gracefully if any are missing:
+- **autorunsc** - runs in offline (`-z`) mode against the target disk's
+  `Windows` directory and each discovered user profile (up to 5), for
+  full autostart enumeration (Run/RunOnce, Services, Scheduled Tasks,
+  Startup, WMI, Drivers, Explorer/Winlogon/AppInit, etc.) beyond raw hive
+  collection alone. CSV output goes to `08_Sysinternals/`.
+- **sigcheck** - digital signature/publisher/hash on up to 10 matched
+  `.exe`/`.dll`/`.sys`/`.scr`/`.ocx` files.
+- **strings** - ASCII + Unicode string extraction from up to 10 matched
+  files (<= 5 MB each) - inspects without ever executing a suspicious
+  binary.
+- This tool never downloads these binaries - bring your own copy of the
+  official Sysinternals Suite.
 
-## Output structure
+### 6. Post-Collection Deep Search (expand & query after the fact)
+Available any time a target disk + an existing case folder are selected
+(defaults to the last completed run, or browse to an older case):
 
+**Export More Logs / Artifacts** - 22 additional `.evtx` presets not
+always pulled in by a minimal profile (Security, System, Application,
+Sysmon, PowerShell x2, TaskScheduler, TerminalServices
+LocalSessionManager/RemoteConnectionManager, SMBClient Security/
+Operational, SMBServer, DNS-Client, WMI-Activity, Bits-Client,
+CodeIntegrity, AppLocker EXE+DLL/MSI+Script, SmartScreen, Kernel-PnP,
+Windows Defender, Windows Firewall), browse-your-own extra `.evtx`
+files, 10 quick-add artifacts (Prefetch folder, both setupapi logs,
+`drivers\etc`, SOFTWARE/SYSTEM/SAM hives, `Amcache.hve`, WMI Repository,
+Scheduled Tasks), or a custom relative/absolute path - every export is
+hashed and appended to the manifest and report without disturbing what
+was already collected.
+
+**Deep Offline Search & Filter**, with AND semantics across whatever you
+set:
+- **Prefetch (`.pf`)**: decompresses Windows 10/11's MAM/XPRESS_HUFF
+  container via `ntdll.dll` (Windows' own decompressor - no third-party
+  dependency), extracts the executable name (header field, high
+  confidence) and embedded volume/file/DLL path strings, and a
+  best-effort run-count/last-run-time (clearly labeled as such - verify
+  with PECmd/Prefetch Explorer before relying on it for a timeline).
+  Filter by process/executable name, a referenced path/DLL substring,
+  and/or a time window.
+- **Event Viewer (`.evtx`)**: real record parsing via `python-evtx` into
+  standard Event XML, extracting Event ID, Provider, Channel, Computer,
+  TimeCreated, and every `EventData`/`UserData` field by name. Filter by
+  process/exe/command-line/image path, a general keyword/IOC/user/IP/
+  domain/service/share term, specific Event ID(s), and/or a time window -
+  optionally also scanning the target disk's *live* `.evtx` files
+  directly, not just exported copies.
+- **Other artifacts**: the same term matching applied to already-exported
+  plain text: `setupapi.dev.log`/`setupapi.setup.log`, `autorunsc`/
+  `sigcheck`/`strings` outputs, the `hosts` file, and the manifest
+  itself.
+- **Search Across All Exported Artifacts**: one unified term folded into
+  all three searches above at once.
+- Runs in a background thread with a live hit counter, progress log, and
+  a **Cancel** button that stops after the current file/record.
+- Results land in `09_Deep_Search_Results/Run_<timestamp>/`
+  (`prefetch_matches/`, `evtx_matches/`, `other_artifact_matches/`, plus
+  a `deep_search_criteria.txt` snapshot), and a new
+  "POST-COLLECTION LOGS & DEEP SEARCH FINDINGS" section is appended to
+  the report.
+
+### 7. Results Dashboard
+A pretty, scannable view of a case's findings, **in addition to** (never
+instead of) the plain-text report:
+- Case header (ID, profile, target, case folder, timestamps, duration)
+  with a one-click **Copy Case Info**.
+- Stat tiles: Files Collected, Errors, Duplicates Skipped, Total Data,
+  Matched Findings.
+- Detected AV/EDR vendor badges with their quarantine paths.
+- Match & Hit Summary: a sortable hit-count-per-term table, top matching
+  paths each with its own **Copy** button, and a cross-correlation alert
+  banner when Expected + Rogue domain (or any two cross-tagged terms)
+  land in the same file.
+- Sysinternals tool status.
+- The full `Investigation_Summary.txt` text embedded in a monospace,
+  read-only, scrollable, fully copyable panel, with **Copy Full Report**,
+  **Open in Notepad**, and **Open Case Folder** buttons.
+- **Open Existing Case...** re-populates the dashboard from any past
+  case's `Collection_Manifest.csv` + `Investigation_Summary.txt`, even in
+  a brand-new session.
+
+### 8. Structured, hashed output + Notepad-ready report
 ```
 Case_<ID>_<timestamp>/
   01_AV_Quarantine/<Vendor>/...
@@ -197,103 +313,79 @@ Case_<ID>_<timestamp>/
   05_Hardware_USB_Files/...
   06_Network_Domain/...
   07_Reports/
-    Collection_Manifest.csv
+    Collection_Manifest.csv       (category, source, destination, size,
+                                    SHA-256, status, preserved mtime)
     Collection_Manifest.json
-    Investigation_Summary.txt
+    Investigation_Summary.txt     (plain ASCII, CRLF - opens cleanly in
+                                    Notepad, no markdown/smart quotes)
   08_Sysinternals/
-    autorunsc_<user>.csv
-    Sigcheck/<file>.sigcheck.txt
-    Strings/<file>.strings.txt
+    autorunsc_<user>.csv, Sigcheck/*.sigcheck.txt, Strings/*.strings.txt
   09_Deep_Search_Results/
-    Run_<timestamp>/
-      deep_search_criteria.txt
-      prefetch_matches/  (prefetch_summary.csv/.txt + copied .pf files)
-      evtx_matches/       (evtx_hits.jsonl/.csv/.txt)
-      other_artifact_matches/  (other_matches.csv/.txt)
-  Matched_Findings/
-    <mirrors the structure above, for files matching the filter criteria>
-  Post_Collection_Extras/
-    <custom quick-add paths exported from the Deep Search tab>
+    Run_<timestamp>/deep_search_criteria.txt, prefetch_matches/,
+    evtx_matches/, other_artifact_matches/
+  Matched_Findings/                (mirrors the structure above, for
+                                     files matching the filter criteria)
+  Post_Collection_Extras/          (custom quick-add exports)
+```
+`Investigation_Summary.txt` includes: Case Info, Collection Summary (by
+category, with OK/ERROR/DUPLICATE counts), Detected AV/EDR, Offline
+Filter Criteria, Match & Hit Summary (with any cross-correlation alert),
+Sysinternals Tool Status, Recommended Next Steps tailored to the
+selected profile, an Errors appendix, and - appended by Deep Search/
+Export More without disturbing earlier sections - Additional Logs &
+Artifacts Exported / Post-Collection Deep Search Findings.
+
+---
+
+## Building the standalone `.exe`
+
+```
+pip install pyinstaller
+pyinstaller --onefile --windowed --name DFIR-Triage-Tool --collect-submodules Evtx main.py
 ```
 
-`Collection_Manifest.csv`/`.json` record every file the tool touched:
-category, source path, destination path, size, SHA-256, status
-(`OK`/`ERROR`/`SKIPPED`/`DUPLICATE`), and the preserved source
-modified-time used for time-window filtering.
-
-`Investigation_Summary.txt` is plain ASCII with CRLF line endings so it
-always opens cleanly in Notepad - no markdown, no smart quotes, no
-box-drawing characters. It includes Case Info, Collection Summary,
-Detected AV/EDR, Offline Filter Criteria, Match & Hit Summary (with any
-cross-correlation alert), Sysinternals Tool Status, and Recommended Next
-Steps tailored to the selected profile.
+The resulting `dist\DFIR-Triage-Tool.exe` needs no Python installation on
+the target machine. The Sysinternals folder lookup resolves relative to
+the actual `.exe` location (via `sys.executable`) when frozen, not the
+one-shot PyInstaller temp extraction directory, so drop a `Sysinternals`
+folder next to the `.exe` exactly as you would when running from source.
 
 ## Design notes / safety
 
-- **Read-only by design.** The tool never writes into the target disk and
-  never loads a registry hive into the live Windows registry itself (no
-  `REG LOAD`); hives are collected as raw files and should be parsed
-  offline afterwards (e.g. with Registry Explorer, RECmd, or
-  `python-registry`). Copies use `shutil.copy2`, which only opens the
-  source for reading. The one exception is the optional Autoruns `-z`
-  step described above, which is Autoruns' own established offline
-  mechanism, not a file write performed by this tool.
-- **AV/EDR detection** is filesystem-marker based (install folders under
-  `Program Files` / `ProgramData`) rather than registry-based, so it never
-  needs elevated hive access just to identify what's installed. Detected
-  or not, any known quarantine/log folder that actually exists on disk is
-  still collected - this catches partially-uninstalled products.
-- **Deduplication.** If more than one selected category references the
-  same underlying file (common with overlapping profiles or `Custom
-  Hunt`), it is only actually read/hashed once; later references are
-  recorded as `DUPLICATE` rows pointing at the first copy, so match counts
-  and hashing time aren't inflated.
+- **Read-only by design.** Never writes into the target disk; never
+  loads a registry hive into the live Windows registry itself. Copies
+  use `shutil.copy2`, which only opens the source for reading. The one
+  exception is the optional Autoruns `-z` step, which is Autoruns' own
+  established offline mechanism, not a file write performed by this
+  tool.
 - **Error handling.** Every individual file copy is isolated in its own
-  try/except; a single locked, permission-denied, or missing file is
-  logged as an `ERROR`/`SKIPPED` row in the manifest and the run
-  continues. Missing event logs (older/newer Windows builds don't all ship
-  the same `.evtx` files) are silently skipped as "not found", not
-  treated as failures. Sysinternals tool failures (missing binary, bad
-  architecture, timeout) degrade gracefully and are logged as caveats in
-  the report rather than aborting the run.
-- **Large files** (>200 MB) are excluded from the content-matching step
-  for performance and listed separately in the report for manual
-  follow-up. `strings` is only run on matched files <= 5 MB.
-- **Offline matching is a triage aid, not a full parser.** Tab 2's content
-  matching reads collected files' raw bytes directly (ASCII and a
-  NUL-stripped approximation of UTF-16LE) rather than parsing `.evtx`
-  records or registry key structures - fast and dependency-free, intended
-  to flag which collected files deserve closer review in dedicated tools.
-- **Prefetch parsing (Tab 5) is best-effort.** The executable-name field
-  (offset `0x10`) and MAM/XPRESS_HUFF decompression (via `ntdll.dll`,
-  Windows' own decompressor - no third-party code) are extracted with
-  high confidence. Run count and last-run-time(s) use documented but
-  version-specific offsets and are always labeled "best-effort" wherever
-  shown - verify with PECmd/Prefetch Explorer before relying on them for
-  a timeline. A single malformed/truncated `.pf` file degrades to
-  filename-only data rather than crashing the scan.
-- **`.evtx` deep search (Tab 5) parses real records**, via `python-evtx`,
-  into standard Event XML and extracts Event ID/Provider/Channel/Computer/
-  TimeCreated plus every `EventData`/`UserData` field by name. A single
-  corrupt record, a locked file, or `python-evtx` not being installed is
-  reported as a caveat for that file/run and never aborts the rest of the
-  scan.
+  try/except; a locked/permission-denied/missing file is logged and the
+  run continues. Missing event logs (not every Windows build/SKU ships
+  the same `.evtx` files) are silently skipped, not treated as failures.
+  Sysinternals tool failures (missing binary, wrong architecture,
+  timeout) degrade gracefully and are logged as caveats in the report.
+- **Large files** (>200 MB) are excluded from content-matching for
+  performance and listed separately for manual follow-up. `strings` only
+  runs on matched files <= 5 MB.
+- **Prefetch parsing is best-effort** for run-count/last-run-time
+  specifically (version-dependent offsets) - always labeled as such
+  everywhere it's shown. Executable name, MAM decompression, and
+  embedded path/DLL strings are high-confidence.
+- **`.evtx` deep search** degrades to a clear, single caveat (not a
+  crash, not N duplicate errors) if `python-evtx` isn't installed; a
+  corrupt record or locked file never aborts the rest of a scan.
 
 ## Extending
 
-- Artifact lists per profile live in `dfir_tool/constants.py`
-  (`ArtifactSpec` entries, `ALL_PROFILES`) - add/remove paths there.
-- Profile-specific filter fields live in `dfir_tool/constants.py`
-  (`PROFILE_EXTRA_FIELDS`).
-- AV/EDR vendor signatures also live in `dfir_tool/constants.py`
-  (`AV_SIGNATURES`) - add new vendors by listing install-marker folders and
-  quarantine/log paths relative to the target disk root.
-- The matching engine (`dfir_tool/search_engine.py`) and filter parsing
-  (`dfir_tool/filters.py`) are independent of the GUI and can be reused or
-  unit-tested directly.
-- Deep Search presets (`DEEP_SEARCH_EVTX_PRESETS`, `QUICK_ADD_PRESETS`)
-  live in `dfir_tool/constants.py`. The Prefetch parser is
-  `dfir_tool/prefetch.py`, `.evtx` parsing/matching is
-  `dfir_tool/evtx_search.py`, and the orchestration/export layer tying
-  both together (plus the "other artifacts" text search) is
-  `dfir_tool/deep_search.py` - all independent of the GUI.
+- Artifact lists per profile, AV/EDR signatures, Deep Search presets:
+  `dfir_tool/constants.py`.
+- The matching engine (`dfir_tool/search_engine.py`), filter parsing
+  (`dfir_tool/filters.py`), Prefetch parser (`dfir_tool/prefetch.py`),
+  `.evtx` parser (`dfir_tool/evtx_search.py`), and Deep Search
+  orchestration (`dfir_tool/deep_search.py`) are all independent of the
+  UI and can be reused or unit-tested directly.
+- UI layer: `dfir_tool/ui/theme.py` (design tokens + stylesheet),
+  `dfir_tool/ui/icons.py` (the SVG icon set), `dfir_tool/ui/widgets.py`
+  (reusable components), `dfir_tool/ui/main_window.py` (pages),
+  `dfir_tool/ui/dashboard.py` (Results Dashboard), `dfir_tool/ui/tasks.py`
+  + `workers.py` (background-thread wiring to the backend).

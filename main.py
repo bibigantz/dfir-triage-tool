@@ -3,7 +3,7 @@
 Entry point for the DFIR Dead-Box / Attached-Disk Triage Tool.
 
 Run with:  python main.py
-Requires:  Windows, Python 3.9+ (standard library only - tkinter + ctypes).
+Requires:  Windows, Python 3.9+, PySide6 (pip install PySide6).
 """
 
 import sys
@@ -16,9 +16,9 @@ def main():
         print(f"Detected platform: {sys.platform}. Exiting.")
         sys.exit(1)
 
-    from dfir_tool.gui import main as run_gui
+    from dfir_tool.ui.app import main as run_app
 
-    run_gui()
+    run_app()
 
 
 if __name__ == "__main__":
