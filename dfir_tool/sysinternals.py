@@ -12,13 +12,28 @@ intentionally the ONLY module that shells out to an external executable.
 
 import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
 ProgressCB = Optional[Callable[[str], None]]
 
-# <project_root>/dfir_tool/sysinternals.py -> <project_root>/Sysinternals
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+def _resolve_project_root() -> str:
+    """
+    <project_root>/dfir_tool/sysinternals.py -> <project_root>/Sysinternals
+    when run from source. When frozen into a PyInstaller --onefile exe,
+    __file__ instead points inside the one-shot temp extraction directory
+    (sys._MEIPASS), which is wiped after each run - the Sysinternals
+    folder an analyst places next to the .exe would never be found there.
+    In that case, resolve relative to the actual .exe's own directory.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+PROJECT_ROOT = _resolve_project_root()
 SYSINTERNALS_DIR = os.path.join(PROJECT_ROOT, "Sysinternals")
 
 # Preference order: 64-bit binary first, 32-bit fallback second. Both are
