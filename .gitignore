@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# PyInstaller build output (the release .exe is attached to GitHub Releases
+# instead of being committed to the repo)
+build/
+dist/
+*.spec
+
+# Sysinternals Suite binaries are proprietary Microsoft tools the analyst
+# must download themselves - never commit them to the repo.
+Sysinternals/*
+!Sysinternals/PLACE_SYSINTERNALS_BINARIES_HERE.txt
+
+# Local case output / scratch
+Case_*/
+*.log

@@ -1,0 +1,15 @@
+This folder is where the DFIR triage tool looks for Sysinternals Suite
+executables. It ships empty - the tool does not download or bundle any
+Microsoft binary itself.
+
+To enable the optional Autoruns/Sigcheck/Strings integration, copy these
+files (from the official Sysinternals Suite) directly into this folder:
+
+  autorunsc64.exe   (or autorunsc.exe for 32-bit)
+  sigcheck64.exe    (or sigcheck.exe)
+  strings64.exe     (or strings.exe)
+
+The tool checks for these exact filenames at startup and will report each
+as "Found" or "Not found" in the GUI and in Investigation_Summary.txt. Any
+missing tool is simply skipped - nothing else in the triage run depends on
+it being present.

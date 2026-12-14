@@ -1,0 +1,16 @@
+# Everything except .evtx deep search uses only the Python standard
+# library (tkinter, ctypes, hashlib, shutil, csv, json, threading) - no
+# internet access needed at runtime, no AI/LLM involvement anywhere.
+#
+# python-evtx is required ONLY for the Tab 5 "Deep Search" .evtx parsing
+# feature (dfir_tool/evtx_search.py). It is a pure-Python, offline library
+# (no network calls) - install it once, ahead of time, on the analyst
+# workstation:
+#
+#   pip install python-evtx
+#
+# If it is not installed, the rest of the tool (collection, AV/EDR
+# detection, the Search & Filters tab, Sysinternals integration, and the
+# Prefetch side of Deep Search) still works normally - .evtx deep search
+# simply reports itself as unavailable instead of failing the whole run.
+python-evtx
