@@ -93,9 +93,12 @@ attached, not-currently-booted volume.
 
 ### 2. Automatic AV / EDR detection
 Filesystem-marker based (so it never needs elevated hive access just to
-identify what's installed). For each of the 9 vendors below, the exact
-quarantine/log path is also collected whenever it exists on disk - even
-if the product has since been partially uninstalled:
+identify what's installed). Every marker below is checked under both
+`Program Files` and `Program Files (x86)` automatically, so a vendor
+installed to the 32-bit path isn't missed. For each of the 9 vendors
+below, the exact quarantine/log path is also collected whenever it
+exists on disk - even if the product has since been partially
+uninstalled:
 
 | Vendor | Quarantine / log paths collected |
 |---|---|
@@ -117,15 +120,20 @@ into the registry).
 
 **`Malware / Virus`**
 - Execution & Process History: Prefetch (`*.pf`), `Amcache.hve`,
-  `RecentFileCache.bcf`, 12 event logs (Sysmon, Security, System,
-  Defender, PowerShell x2, TaskScheduler, DNS-Client, SMBClient,
-  TerminalServices LocalSessionManager/RDPClient, Application).
+  `RecentFileCache.bcf`, PowerShell console history
+  (`ConsoleHost_history.txt`), the SRUM database (`Windows\System32\sru`
+  - survives app uninstall), Windows Error Reporting reports + crash
+  dumps, 12 event logs (Sysmon, Security, System, Defender, PowerShell
+  x2, TaskScheduler, DNS-Client, SMBClient, TerminalServices
+  LocalSessionManager/RDPClient, Application).
 - Persistence & Autoruns Locations: `SOFTWARE`/`SYSTEM`/`SAM`/`SECURITY`/
   `DEFAULT` hives, per-user `NTUSER.DAT`/`UsrClass.dat`, Scheduled Tasks
   (`System32\Tasks` + legacy `Windows\Tasks`), WMI Repository, Startup
   folders (all-users + per-user).
 - Suspicious Staging & Web Artifacts: `Windows\Temp`, per-user Temp,
-  per-user Downloads, Chrome/Edge History+Downloads DB.
+  per-user Downloads, Chrome/Edge/Brave History+Downloads DB, Firefox
+  `places.sqlite`/`cookies.sqlite` (per profile, wildcard-resolved profile
+  folder), the Recycle Bin (`$Recycle.Bin`).
 
 **`Unauthorized Device Connection`**
 - Hardware & Driver Install Logs: `setupapi.dev.log`,
@@ -135,7 +143,7 @@ into the registry).
 - USB/Hardware Registry Hives: all 5 system hives + per-user hives.
 - Execution Traces Around Connection Window: Prefetch, `Amcache.hve`.
 - Newly Added User Files (inventory): per-user Desktop/Documents/
-  Downloads.
+  Downloads, the Recycle Bin.
 
 **`Network & Domain Cross-Check`**
 - Network & Domain Configuration: all 5 system hives, `hosts`,
@@ -144,8 +152,9 @@ into the registry).
   NetworkProfile, Netlogon, Directory Service, Security, System,
   SMBServer, SMBClient, TerminalServices-RDPClient, Wired-AutoConfig,
   WLAN-AutoConfig).
-- Browser & UNC References: Chrome/Edge History+Downloads DB, per-user
-  `Recent` (jump lists/shortcuts/UNC references).
+- Browser & UNC References: Chrome/Edge/Brave History+Downloads DB,
+  Firefox `places.sqlite`/`cookies.sqlite`, per-user `Recent` (jump
+  lists/shortcuts/UNC references), `Default.rdp`.
 - Plus GUI inputs for Expected Domain / Rogue Domain / additional IPs,
   subnets, DNS/SMB/UNC references, cross-correlated against everything
   collected (see Search & Filter Engine below).
@@ -156,8 +165,8 @@ into the registry).
 - Scheduled Tasks & Startup Folders: `System32\Tasks`, legacy
   `Windows\Tasks`, all-users + per-user Startup folders.
 - WMI Repository & Execution Traces: WMI Repository, Prefetch,
-  `Amcache.hve`, 4 event logs (Sysmon, TaskScheduler, WMI-Activity,
-  System).
+  `Amcache.hve`, PowerShell console history, 4 event logs (Sysmon,
+  TaskScheduler, WMI-Activity, System).
 
 **`Credential & Lateral Movement`**
 - Logon & Authentication Event Logs: 8 event logs (Security, System,
@@ -165,16 +174,21 @@ into the registry).
   RemoteDesktopServices-RdpCoreTS, WinRM, PowerShell x2).
 - Network Share / Firewall Logs: SMBClient, SMBServer, Windows Firewall.
 - Credential & SAM/Security Hives: all 5 system hives + per-user hives.
-- Execution Traces of Remote-Access/Admin Tools: Prefetch, `Amcache.hve`.
+- Execution Traces of Remote-Access/Admin Tools: Prefetch, `Amcache.hve`,
+  PowerShell console history, the SRUM database.
+- RDP Connection Artifacts: `Default.rdp` (the RDP MRU itself lives
+  inside `NTUSER.DAT`, already collected above).
 
 **`Data Staging & Exfiltration`**
 - Staging & User Profile Folders: per-user Desktop/Documents/Downloads/
-  Temp, `Windows\Temp` - filterable by a customizable extension list
-  (default `.7z,.rar,.zip,.cab,.pst,.kdbx,.xlsx,.pdf,.sql,.bak`) and time
-  window via the Search & Filter Engine.
+  Temp, `Windows\Temp`, the Recycle Bin, and cloud-sync folders/metadata
+  (OneDrive, Dropbox, Google Drive/DriveFS) - filterable by a customizable
+  extension list (default
+  `.7z,.rar,.zip,.cab,.pst,.kdbx,.xlsx,.pdf,.sql,.bak`) and time window
+  via the Search & Filter Engine.
 - Removable/Network/Cloud Transfer Indicators: all 5 system hives,
-  Chrome/Edge History+Downloads DB, 4 event logs (DNS-Client, Firewall,
-  SMBClient, SMBServer).
+  Chrome/Edge/Brave History+Downloads DB, Firefox artifacts, the SRUM
+  database, 4 event logs (DNS-Client, Firewall, SMBClient, SMBServer).
 - USB/Device Transfer Indicators: `setupapi.dev.log`.
 
 **`Software / Config Change`**
@@ -248,9 +262,25 @@ CodeIntegrity, AppLocker EXE+DLL/MSI+Script, SmartScreen, Kernel-PnP,
 Windows Defender, Windows Firewall), browse-your-own extra `.evtx`
 files, 10 quick-add artifacts (Prefetch folder, both setupapi logs,
 `drivers\etc`, SOFTWARE/SYSTEM/SAM hives, `Amcache.hve`, WMI Repository,
-Scheduled Tasks), or a custom relative/absolute path - every export is
-hashed and appended to the manifest and report without disturbing what
-was already collected.
+Scheduled Tasks), a custom relative/absolute path, or the two **NTFS raw
+metadata items** below - every export is hashed and appended to the
+manifest and report without disturbing what was already collected.
+
+**NTFS raw metadata ($MFT / $UsnJrnl:$J)** - experimental, requires the
+host account to have Administrator privileges:
+- **$MFT** (Master File Table): opened directly via `CreateFileW` with
+  `FILE_FLAG_BACKUP_SEMANTICS` - the same mechanism backup software and
+  tools like RawCopy use to read NTFS metadata files that aren't visible
+  through a normal directory listing or `open()`.
+- **$UsnJrnl:$J** (USN Change Journal): read via the documented
+  `FSCTL_QUERY_USN_JOURNAL`/`FSCTL_READ_USN_JOURNAL` control codes (a
+  circular journal that can be many GB, so this is capped at a 256 MB
+  best-effort recent sample, not a guaranteed-complete extraction).
+- Both raw-dump undecoded bytes for a dedicated parser (e.g. MFTECmd) to
+  read later - same philosophy as every other raw hive/file this tool
+  collects. Any failure (most commonly: not running as Administrator) is
+  caught and reported as a manifest `ERROR` row with a clear cause, never
+  a crash.
 
 **Deep Offline Search & Filter**, with AND semantics across whatever you
 set:
@@ -277,17 +307,24 @@ set:
   all three searches above at once.
 - Runs in a background thread with a live hit counter, progress log, and
   a **Cancel** button that stops after the current file/record.
+- **`Timeline.csv`**: every Prefetch hit's (best-effort) last-run-time and
+  every `.evtx` hit's `TimeCreated` are merged into one chronologically
+  sorted CSV (`timestamp_utc, source_type, event, detail, matched_terms,
+  reference`) - triage is normally about building a timeline, and without
+  this the two hit sets would otherwise sit in separate, unrelated files.
 - Results land in `09_Deep_Search_Results/Run_<timestamp>/`
-  (`prefetch_matches/`, `evtx_matches/`, `other_artifact_matches/`, plus
-  a `deep_search_criteria.txt` snapshot), and a new
+  (`prefetch_matches/`, `evtx_matches/`, `other_artifact_matches/`,
+  `Timeline.csv`, plus a `deep_search_criteria.txt` snapshot), and a new
   "POST-COLLECTION LOGS & DEEP SEARCH FINDINGS" section is appended to
   the report.
 
 ### 7. Results Dashboard
 A pretty, scannable view of a case's findings, **in addition to** (never
 instead of) the plain-text report:
-- Case header (ID, profile, target, case folder, timestamps, duration)
-  with a one-click **Copy Case Info**.
+- Case header (ID, Examiner/Analyst Name, profile, target, case folder,
+  timestamps, duration) with a one-click **Copy Case Info** - the
+  Examiner field exists for chain-of-custody record-keeping and is
+  entered on the Target & Case page.
 - Stat tiles: Files Collected, Errors, Duplicates Skipped, Total Data,
   Matched Findings.
 - Detected AV/EDR vendor badges with their quarantine paths.
@@ -314,17 +351,20 @@ Case_<ID>_<timestamp>/
   06_Network_Domain/...
   07_Reports/
     Collection_Manifest.csv       (category, source, destination, size,
-                                    SHA-256, status, preserved mtime)
+                                    MD5, SHA-1, SHA-256, status,
+                                    preserved mtime)
     Collection_Manifest.json
     Investigation_Summary.txt     (plain ASCII, CRLF - opens cleanly in
                                     Notepad, no markdown/smart quotes)
   08_Sysinternals/
     autorunsc_<user>.csv, Sigcheck/*.sigcheck.txt, Strings/*.strings.txt
   09_Deep_Search_Results/
-    Run_<timestamp>/deep_search_criteria.txt, prefetch_matches/,
-    evtx_matches/, other_artifact_matches/
+    Run_<timestamp>/deep_search_criteria.txt, Timeline.csv,
+    prefetch_matches/, evtx_matches/, other_artifact_matches/
   Matched_Findings/                (mirrors the structure above, for
                                      files matching the filter criteria)
+  04_Execution_Persistence/NTFS_Raw/
+    $MFT.bin, UsnJrnl_J.bin         (if collected - requires Administrator)
   Post_Collection_Extras/          (custom quick-add exports)
 ```
 `Investigation_Summary.txt` includes: Case Info, Collection Summary (by
@@ -394,6 +434,37 @@ PySide6 + Pillow) - writes `dfir_tool/ui/assets/icon.png` and
 - **`.evtx` deep search** degrades to a clear, single caveat (not a
   crash, not N duplicate errors) if `python-evtx` isn't installed; a
   corrupt record or locked file never aborts the rest of a scan.
+- **Every file is hashed with MD5, SHA-1, and SHA-256** (computed in a
+  single read pass), so the manifest can be cross-referenced against
+  whichever algorithm a given threat-intel feed, blocklist, or
+  known-file set happens to use.
+- **Only one background job at a time.** Collection, Export More, and
+  Deep Search can all write to the same case folder's manifest/report
+  via a read-modify-write; the UI refuses to start a second one while
+  any of the three is already running, to avoid a lost-update race on
+  those files.
+- **$MFT/$UsnJrnl raw reads are the one place this tool needs elevation.**
+  Everything else works at whatever privilege level can read the target
+  disk; these two specifically require the host account to be an
+  Administrator (a Win32/NTFS requirement, not a choice this tool makes).
+
+## Testing
+
+```
+pip install -r requirements.txt pytest
+pytest
+```
+
+The suite (`tests/`) covers filter parsing/validation, the matching
+engine (including cross-correlation and hash-reuse-on-export), the
+collector (dedup, the wildcard-directory resolver used for Firefox
+profiles, missing-file handling), the Prefetch parser (a real MAM/
+XPRESS_HUFF round-trip via `ntdll.dll`, plus legacy/corrupt/missing-file
+cases), AV/EDR detection (including the `Program Files (x86)` fallback),
+report generation (ASCII/CRLF, repeated `append_section` calls staying
+idempotent on the footer), and Deep Search's timeline merge/sort. CI
+(`.github/workflows/ci.yml`) runs this on every push via GitHub Actions
+on `windows-latest`.
 
 ## Extending
 
@@ -401,11 +472,16 @@ PySide6 + Pillow) - writes `dfir_tool/ui/assets/icon.png` and
   `dfir_tool/constants.py`.
 - The matching engine (`dfir_tool/search_engine.py`), filter parsing
   (`dfir_tool/filters.py`), Prefetch parser (`dfir_tool/prefetch.py`),
-  `.evtx` parser (`dfir_tool/evtx_search.py`), and Deep Search
-  orchestration (`dfir_tool/deep_search.py`) are all independent of the
-  UI and can be reused or unit-tested directly.
+  `.evtx` parser (`dfir_tool/evtx_search.py`), Deep Search orchestration
+  (`dfir_tool/deep_search.py`), and the $MFT/$UsnJrnl raw reader
+  (`dfir_tool/ntfs_raw.py`) are all independent of the UI and can be
+  reused or unit-tested directly.
 - UI layer: `dfir_tool/ui/theme.py` (design tokens + stylesheet),
   `dfir_tool/ui/icons.py` (the SVG icon set), `dfir_tool/ui/widgets.py`
   (reusable components), `dfir_tool/ui/main_window.py` (pages),
   `dfir_tool/ui/dashboard.py` (Results Dashboard), `dfir_tool/ui/tasks.py`
   + `workers.py` (background-thread wiring to the backend).
+
+## License
+
+[MIT](LICENSE).

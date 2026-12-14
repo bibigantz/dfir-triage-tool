@@ -111,7 +111,7 @@ GENERIC_NEXT_STEPS = [
 ]
 
 
-MANIFEST_FIELDNAMES = ["category", "label", "source_path", "destination_path", "size_bytes", "sha256", "status", "error_message", "timestamp_utc", "source_mtime_utc"]
+MANIFEST_FIELDNAMES = ["category", "label", "source_path", "destination_path", "size_bytes", "sha256", "status", "error_message", "timestamp_utc", "source_mtime_utc", "md5", "sha1"]
 
 
 def write_manifest(result: CollectionResult, case_root: str) -> (str, str):
@@ -217,6 +217,7 @@ def build_summary_report(
     match_result: Optional[MatchResult] = None,
     sysinternals_status: Optional[Dict[str, ToolStatus]] = None,
     sysinternals_log: Optional[List[str]] = None,
+    examiner: str = "",
 ) -> str:
     out = []
     out.append(LINE)
@@ -224,6 +225,7 @@ def build_summary_report(
     out.append(LINE)
     out.append("")
     out.append(_kv("Case ID", case_id or "(not specified)"))
+    out.append(_kv("Examiner / Analyst", examiner or "(not specified)"))
     out.append(_kv("Incident Profile", profile_name))
     out.append(_kv("Target Disk / Volume", target_root))
     out.append(_kv("Case Output Folder", case_root))

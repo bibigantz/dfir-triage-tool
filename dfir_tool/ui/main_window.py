@@ -288,9 +288,18 @@ class MainWindow(QMainWindow):
         row.addWidget(browse_btn)
         lay.addLayout(row)
 
-        lay.addWidget(widgets.field_label("CASE ID"))
+        id_row = QHBoxLayout()
+        id_col = QVBoxLayout()
+        id_col.addWidget(widgets.field_label("CASE ID"))
         self.case_id_edit = QLineEdit()
-        lay.addWidget(self.case_id_edit)
+        id_col.addWidget(self.case_id_edit)
+        id_row.addLayout(id_col, 1)
+        examiner_col = QVBoxLayout()
+        examiner_col.addWidget(widgets.field_label("EXAMINER / ANALYST NAME"))
+        self.examiner_edit = QLineEdit()
+        examiner_col.addWidget(self.examiner_edit)
+        id_row.addLayout(examiner_col, 1)
+        lay.addLayout(id_row)
 
         lay.addWidget(widgets.field_label("INVESTIGATION NOTES"))
         self.notes_edit = QPlainTextEdit()
@@ -670,8 +679,20 @@ class MainWindow(QMainWindow):
             "extra_fields": {k: e.text() for k, e in self.profile_extra_edits.items()},
         }
 
+    def _any_job_running(self) -> bool:
+        """
+        Collection, Export More, and Deep Search can all target the same
+        case folder's manifest/report, which are updated with a
+        read-modify-write (report.append_manifest/append_section). Running
+        two of them at once would race on those files, so only one
+        background job is ever allowed to run at a time, whichever page
+        it was started from.
+        """
+        return self.collection_running or self.export_running or self.ds_running
+
     def _start_collection(self):
-        if self.collection_running:
+        if self._any_job_running():
+            QMessageBox.warning(self, "Busy", "Another collection/export/deep-search job is already running. Wait for it to finish first.")
             return
         if not self._validate_inputs():
             return
@@ -712,6 +733,7 @@ class MainWindow(QMainWindow):
             self.use_sigcheck_check.isChecked(),
             self.use_strings_check.isChecked(),
             self.sysinternals_status,
+            self.examiner_edit.text().strip(),
         )
         self._collection_thread.signals.log.connect(self._log)
         self._collection_thread.signals.finished.connect(self._on_collection_done)
@@ -840,6 +862,13 @@ class MainWindow(QMainWindow):
         custom_row.addWidget(self.ds_custom_extra_kind_combo)
         lay.addLayout(custom_row)
 
+        lay.addWidget(widgets.field_label("NTFS RAW METADATA (EXPERIMENTAL, REQUIRES ADMINISTRATOR)"))
+        self.collect_mft_check = QCheckBox("Collect $MFT (Master File Table)")
+        lay.addWidget(self.collect_mft_check)
+        self.collect_usnjrnl_check = QCheckBox("Collect $UsnJrnl:$J sample (up to 256 MB, most recent activity)")
+        lay.addWidget(self.collect_usnjrnl_check)
+        lay.addWidget(widgets.muted("Read directly via the Win32 API (FILE_FLAG_BACKUP_SEMANTICS / FSCTL_READ_USN_JOURNAL) - no third-party tool, but the host account running this app must have Administrator rights to open these. Any failure is reported as a caveat, not a crash."))
+
         self.export_button = widgets.primary_button("Export Selected Logs / Artifacts", "download")
         self.export_button.clicked.connect(self._start_export_more)
         lay.addWidget(self.export_button)
@@ -866,7 +895,8 @@ class MainWindow(QMainWindow):
         return self.deep_case_root_edit.text().strip() or (self.last_case_root or "")
 
     def _start_export_more(self):
-        if self.export_running:
+        if self._any_job_running():
+            QMessageBox.warning(self, "Busy", "Another collection/export/deep-search job is already running. Wait for it to finish first.")
             return
         target_root = self.target_root
         if not target_root or not os.path.isdir(target_root):
@@ -882,9 +912,11 @@ class MainWindow(QMainWindow):
         selected_quickadds = [p for p in QUICK_ADD_PRESETS if self.ds_quickadd_checks[p[0]].isChecked()]
         custom_entry = self.ds_custom_extra_edit.text().strip()
         custom_kind = self.ds_custom_extra_kind_combo.currentText()
+        collect_mft = self.collect_mft_check.isChecked()
+        collect_usnjrnl = self.collect_usnjrnl_check.isChecked()
 
-        if not (selected_evtx or extra_evtx or selected_quickadds or custom_entry):
-            QMessageBox.critical(self, "Nothing Selected", "Select at least one .evtx preset, additional file, quick-add artifact, or custom path.")
+        if not (selected_evtx or extra_evtx or selected_quickadds or custom_entry or collect_mft or collect_usnjrnl):
+            QMessageBox.critical(self, "Nothing Selected", "Select at least one .evtx preset, additional file, quick-add artifact, custom path, or NTFS raw metadata item.")
             return
 
         self.export_running = True
@@ -892,7 +924,7 @@ class MainWindow(QMainWindow):
         self.ds_status_label.setText("Exporting additional logs/artifacts...")
         self._ds_log(f"\n=== Export More Logs / Artifacts: {case_root} ===")
 
-        self._export_thread = FunctionThread(run_export_more_task, target_root, case_root, selected_evtx, extra_evtx, selected_quickadds, custom_entry, custom_kind)
+        self._export_thread = FunctionThread(run_export_more_task, target_root, case_root, selected_evtx, extra_evtx, selected_quickadds, custom_entry, custom_kind, collect_mft, collect_usnjrnl)
         self._export_thread.signals.log.connect(self._ds_log)
         self._export_thread.signals.finished.connect(self._on_export_done)
         self._export_thread.signals.error.connect(self._on_export_error)
@@ -1064,7 +1096,8 @@ class MainWindow(QMainWindow):
         }
 
     def _start_deep_search(self):
-        if self.ds_running:
+        if self._any_job_running():
+            QMessageBox.warning(self, "Busy", "Another collection/export/deep-search job is already running. Wait for it to finish first.")
             return
         target_root = self.target_root
         case_root = self._resolve_deep_case_root()

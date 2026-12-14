@@ -26,11 +26,34 @@ class DetectedProduct:
     existing_quarantine_paths: List[str]
 
 
+def _marker_variants(marker: str) -> List[str]:
+    """
+    Every vendor's install_markers list only hardcodes the 64-bit
+    'Program Files\\X' path. A product installed to the 32-bit
+    'Program Files (x86)\\X' location instead (common for some AV agents,
+    or on a 32-bit Windows install) would otherwise be silently missed.
+    """
+    variants = [marker]
+    if marker.startswith("Program Files\\") and "Program Files (x86)" not in marker:
+        variants.append("Program Files (x86)\\" + marker[len("Program Files\\") :])
+    return variants
+
+
 def detect_av_products(target_root: str) -> List[DetectedProduct]:
     results = []
     for sig in AV_SIGNATURES:
-        matched = [m for m in sig.install_markers if os.path.isdir(os.path.join(target_root, m))]
-        existing_q = [q for q in sig.quarantine_paths if os.path.isdir(os.path.join(target_root, q))]
+        matched = [
+            variant
+            for marker in sig.install_markers
+            for variant in _marker_variants(marker)
+            if os.path.isdir(os.path.join(target_root, variant))
+        ]
+        existing_q = [
+            variant
+            for q in sig.quarantine_paths
+            for variant in _marker_variants(q)
+            if os.path.isdir(os.path.join(target_root, variant))
+        ]
         if matched or existing_q:
             results.append(
                 DetectedProduct(vendor=sig.vendor, matched_markers=matched, existing_quarantine_paths=existing_q)

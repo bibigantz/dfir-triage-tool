@@ -28,7 +28,6 @@ from typing import Dict, List, Optional, Tuple
 
 from .collector import ManifestRow
 from .filters import FilterCriteria, SearchTerm, compile_term
-from .hashing import sha256_file
 
 # Files larger than this are skipped (flagged, not scanned) to keep triage
 # runs fast; large files should be examined with dedicated forensic tools.
@@ -195,9 +194,11 @@ def export_matched_findings(matched: List[MatchedRow], case_root: str, progress_
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copy2(src, dest)
             size = os.path.getsize(dest)
-            digest = sha256_file(dest)
             mtime = os.path.getmtime(dest)
-            new_rows.append(ManifestRow("Matched_Findings", mr.row.label, src, dest, size, digest, "OK", "", ts, mtime))
+            # src is itself an already-collected, already-hashed copy - copy2
+            # produces a byte-identical file, so reuse those hashes instead
+            # of re-reading and re-hashing the same bytes a second time.
+            new_rows.append(ManifestRow("Matched_Findings", mr.row.label, src, dest, size, mr.row.sha256, "OK", "", ts, mtime, mr.row.md5, mr.row.sha1))
             if progress_cb:
                 progress_cb(f"  [EXPORTED] {dest}")
         except OSError as exc:

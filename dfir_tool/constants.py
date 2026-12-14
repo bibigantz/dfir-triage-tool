@@ -122,6 +122,90 @@ PER_USER_HIVES = [
 ]
 
 # ---------------------------------------------------------------------------
+# Additional high-value artifacts (added after a review pass) - deleted-file
+# evidence, command history, app/network usage survival-past-uninstall data,
+# crash forensics, and broader browser coverage than just Chrome/Edge.
+# ---------------------------------------------------------------------------
+RECYCLE_BIN = ArtifactSpec("Recycle Bin ($Recycle.Bin)", "04_Execution_Persistence", r"$Recycle.Bin", "dir")
+
+POWERSHELL_CONSOLE_HISTORY = ArtifactSpec(
+    "PowerShell Console History (ConsoleHost_history.txt)",
+    "04_Execution_Persistence",
+    r"AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt",
+    "file",
+    per_user=True,
+)
+
+SRUM_DATABASE = ArtifactSpec(
+    "SRUM Database (System Resource Usage - survives app uninstall)",
+    "04_Execution_Persistence",
+    r"Windows\System32\sru",
+    "dir",
+)
+
+WER_ARTIFACTS = [
+    ArtifactSpec("WER Report Archive", "04_Execution_Persistence", r"ProgramData\Microsoft\Windows\WER\ReportArchive", "dir"),
+    ArtifactSpec("WER Report Queue", "04_Execution_Persistence", r"ProgramData\Microsoft\Windows\WER\ReportQueue", "dir"),
+    ArtifactSpec("User Crash Dumps", "04_Execution_Persistence", r"AppData\Local\CrashDumps", "dir", per_user=True),
+]
+
+# Firefox's profile folder name is randomized per install
+# (<random>.default-release) - the wildcard directory component is resolved
+# at collection time against however many profiles actually exist.
+FIREFOX_ARTIFACTS = [
+    ArtifactSpec(
+        "Firefox History/Bookmarks (places.sqlite)",
+        "06_Network_Domain",
+        r"AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite",
+        "file",
+        per_user=True,
+    ),
+    ArtifactSpec(
+        "Firefox Cookies (cookies.sqlite)",
+        "06_Network_Domain",
+        r"AppData\Roaming\Mozilla\Firefox\Profiles\*\cookies.sqlite",
+        "file",
+        per_user=True,
+    ),
+    ArtifactSpec(
+        "Firefox Downloads (places.sqlite moz_annos; same file as History)",
+        "06_Network_Domain",
+        r"AppData\Roaming\Mozilla\Firefox\Profiles\*\downloads.sqlite",
+        "file",
+        per_user=True,
+        optional=True,
+    ),
+]
+
+# Brave uses the same Chromium profile layout as Chrome, under its own
+# install directory.
+BRAVE_ARTIFACT = ArtifactSpec(
+    "Brave History/Downloads DB",
+    "06_Network_Domain",
+    r"AppData\Local\BraveSoftware\Brave-Browser\User Data\Default",
+    "glob",
+    pattern="History*",
+    per_user=True,
+)
+
+CLOUD_SYNC_ARTIFACTS = [
+    ArtifactSpec("OneDrive sync folder", "05_Hardware_USB_Files", "OneDrive", "dir", per_user=True),
+    ArtifactSpec("OneDrive client logs", "05_Hardware_USB_Files", r"AppData\Local\Microsoft\OneDrive\logs", "dir", per_user=True),
+    ArtifactSpec("Dropbox sync folder", "05_Hardware_USB_Files", "Dropbox", "dir", per_user=True),
+    ArtifactSpec("Dropbox client metadata", "05_Hardware_USB_Files", r"AppData\Local\Dropbox", "dir", per_user=True),
+    ArtifactSpec("Google Drive sync folder", "05_Hardware_USB_Files", "Google Drive", "dir", per_user=True),
+    ArtifactSpec("Google Drive (DriveFS) metadata", "05_Hardware_USB_Files", r"AppData\Local\Google\DriveFS", "dir", per_user=True),
+]
+
+RDP_CONNECTION_ARTIFACT = ArtifactSpec(
+    "Default RDP connection file (Default.rdp)",
+    "06_Network_Domain",
+    r"Documents\Default.rdp",
+    "file",
+    per_user=True,
+)
+
+# ---------------------------------------------------------------------------
 # Profile 1: Malware / Virus Incident
 # ---------------------------------------------------------------------------
 MALWARE_ARTIFACTS = {
@@ -134,6 +218,9 @@ MALWARE_ARTIFACTS = {
             r"Windows\appcompat\Programs\RecentFileCache.bcf",
             "file",
         ),
+        POWERSHELL_CONSOLE_HISTORY,
+        SRUM_DATABASE,
+        *WER_ARTIFACTS,
         *_evtx_specs(EVENT_LOGS_MALWARE, "02_Event_Logs"),
     ],
     "Persistence & Autoruns Locations": [
@@ -176,6 +263,9 @@ MALWARE_ARTIFACTS = {
             pattern="History*",
             per_user=True,
         ),
+        BRAVE_ARTIFACT,
+        *FIREFOX_ARTIFACTS,
+        RECYCLE_BIN,
     ],
 }
 
@@ -200,6 +290,7 @@ USB_DEVICE_ARTIFACTS = {
         ArtifactSpec("Desktop", "05_Hardware_USB_Files", "Desktop", "dir", per_user=True),
         ArtifactSpec("Documents", "05_Hardware_USB_Files", "Documents", "dir", per_user=True),
         ArtifactSpec("Downloads", "05_Hardware_USB_Files", "Downloads", "dir", per_user=True),
+        RECYCLE_BIN,
     ],
 }
 
@@ -238,6 +329,9 @@ NETWORK_DOMAIN_ARTIFACTS = {
             "dir",
             per_user=True,
         ),
+        BRAVE_ARTIFACT,
+        *FIREFOX_ARTIFACTS,
+        RDP_CONNECTION_ARTIFACT,
     ],
 }
 
@@ -270,6 +364,7 @@ PERSISTENCE_ARTIFACTS = {
         ArtifactSpec("WMI Repository", "04_Execution_Persistence", r"Windows\System32\wbem\Repository", "dir"),
         ArtifactSpec("Prefetch files", "04_Execution_Persistence", r"Windows\Prefetch", "glob", pattern="*.pf"),
         ArtifactSpec("Amcache.hve", "04_Execution_Persistence", r"Windows\appcompat\Programs\Amcache.hve", "file"),
+        POWERSHELL_CONSOLE_HISTORY,
         *_evtx_specs(
             [
                 "Microsoft-Windows-Sysmon%4Operational.evtx",
@@ -318,6 +413,11 @@ CREDENTIAL_LATERAL_ARTIFACTS = {
     "Execution Traces of Remote-Access/Admin Tools": [
         ArtifactSpec("Prefetch files", "04_Execution_Persistence", r"Windows\Prefetch", "glob", pattern="*.pf"),
         ArtifactSpec("Amcache.hve", "04_Execution_Persistence", r"Windows\appcompat\Programs\Amcache.hve", "file"),
+        POWERSHELL_CONSOLE_HISTORY,
+        SRUM_DATABASE,
+    ],
+    "RDP Connection Artifacts": [
+        RDP_CONNECTION_ARTIFACT,
     ],
 }
 
@@ -333,6 +433,8 @@ DATA_STAGING_ARTIFACTS = {
         ArtifactSpec("Downloads", "05_Hardware_USB_Files", "Downloads", "dir", per_user=True),
         ArtifactSpec("User Temp", "04_Execution_Persistence", r"AppData\Local\Temp", "dir", per_user=True),
         ArtifactSpec("Windows Temp", "04_Execution_Persistence", r"Windows\Temp", "dir"),
+        RECYCLE_BIN,
+        *CLOUD_SYNC_ARTIFACTS,
     ],
     "Removable/Network/Cloud Transfer Indicators": [
         *SYSTEM_HIVES,
@@ -352,6 +454,9 @@ DATA_STAGING_ARTIFACTS = {
             pattern="History*",
             per_user=True,
         ),
+        BRAVE_ARTIFACT,
+        *FIREFOX_ARTIFACTS,
+        SRUM_DATABASE,
         *_evtx_specs(
             [
                 "Microsoft-Windows-DNS-Client%4Operational.evtx",

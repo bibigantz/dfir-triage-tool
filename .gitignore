@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # PyInstaller build output (the release .exe is attached to GitHub Releases
 # instead of being committed to the repo)

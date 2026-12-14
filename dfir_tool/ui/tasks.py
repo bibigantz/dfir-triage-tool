@@ -9,9 +9,9 @@ the UI layer uses to populate the Dashboard / enable follow-up buttons.
 import os
 from datetime import datetime, timezone
 
-from .. import av_detection, collector, deep_search, evtx_search, filters, report, search_engine, sysinternals
+from .. import av_detection, collector, deep_search, evtx_search, filters, ntfs_raw, report, search_engine, sysinternals
 from ..constants import ArtifactSpec
-from ..hashing import sha256_file
+from ..hashing import hash_file_multi
 
 MAX_SIGCHECK_FILES = 10
 MAX_STRINGS_FILES = 10
@@ -32,6 +32,7 @@ def run_collection_task(
     use_sigcheck,
     use_strings,
     sysinternals_status,
+    examiner="",
 ):
     def log(msg):
         signals.log.emit(msg)
@@ -98,6 +99,7 @@ def run_collection_task(
         match_result=match_result,
         sysinternals_status=sysinternals_status,
         sysinternals_log=sysinternals_log,
+        examiner=examiner,
     )
     summary_path = report.write_summary_report(summary_text, case_root)
 
@@ -109,6 +111,7 @@ def run_collection_task(
         "summary_text": summary_text,
         "profile_name": profile_name,
         "case_id": case_id,
+        "examiner": examiner,
         "target_root": target_root,
         "started_at": started_at,
         "finished_at": finished_at,
@@ -143,8 +146,8 @@ def _run_autoruns_step(target_root, case_root, log, sysinternals_log, sysinterna
         if ok and os.path.isfile(out_csv):
             try:
                 size = os.path.getsize(out_csv)
-                digest = sha256_file(out_csv)
-                result.rows.append(collector.ManifestRow("Sysinternals", f"autorunsc ({username})", f"<offline -z against {windows_dir}>", out_csv, size, digest, "OK", "", ts))
+                hashes = hash_file_multi(out_csv)
+                result.rows.append(collector.ManifestRow("Sysinternals", f"autorunsc ({username})", f"<offline -z against {windows_dir}>", out_csv, size, hashes["sha256"], "OK", "", ts, None, hashes["md5"], hashes["sha1"]))
                 sysinternals_log.append(f"autorunsc: completed for user '{username}' -> {os.path.relpath(out_csv, case_root)}")
             except OSError as exc:
                 sysinternals_log.append(f"autorunsc: ran for '{username}' but could not hash output - {exc}")
@@ -211,7 +214,30 @@ def _run_strings_step(match_result, case_root, log, sysinternals_log, sysinterna
     sysinternals_log.append(f"strings: processed {processed} of {len(candidates)} matched file(s); results in 08_Sysinternals/Strings/.")
 
 
-def run_export_more_task(signals, target_root, case_root, selected_evtx, extra_evtx, selected_quickadds, custom_entry, custom_kind):
+def _collect_ntfs_raw_artifact(target_root, case_root, label, filename, copy_fn, log):
+    """
+    Shared wrapper for the two NTFS raw-metadata artifacts ($MFT,
+    $UsnJrnl:$J) - both need Administrator privileges and a ctypes-level
+    Win32 call rather than a normal file copy, so they can't go through
+    collector.collect_spec()/ArtifactSpec like everything else.
+    """
+    dest_dir = os.path.join(case_root, "04_Execution_Persistence", "NTFS_Raw")
+    dest_path = os.path.join(dest_dir, filename)
+    ts = datetime.now(timezone.utc).isoformat()
+    log(f"  {label}: attempting raw NTFS read (requires Administrator)...")
+    ok, caveat, size = copy_fn(target_root, dest_path)
+    if not ok:
+        log(f"  [ERROR] {label}: {caveat}")
+        return collector.ManifestRow("Post-Collection Export", label, f"<raw NTFS: {target_root}>", dest_path, None, None, "ERROR", caveat or "unknown failure", ts)
+    hashes = hash_file_multi(dest_path)
+    if caveat:
+        log(f"  [OK] {label}: {size} byte(s) ({caveat})")
+    else:
+        log(f"  [OK] {label}: {size} byte(s)")
+    return collector.ManifestRow("Post-Collection Export", label, f"<raw NTFS: {target_root}>", dest_path, size, hashes["sha256"], "OK", caveat or "", ts, None, hashes["md5"], hashes["sha1"])
+
+
+def run_export_more_task(signals, target_root, case_root, selected_evtx, extra_evtx, selected_quickadds, custom_entry, custom_kind, collect_mft=False, collect_usnjrnl=False):
     def log(msg):
         signals.log.emit(msg)
 
@@ -232,6 +258,12 @@ def run_export_more_task(signals, target_root, case_root, selected_evtx, extra_e
     if custom_entry:
         spec = ArtifactSpec(label=f"Custom: {custom_entry}", subfolder="Post_Collection_Extras", rel_path=custom_entry, kind=custom_kind)
         rows.extend(collector.collect_spec(spec, target_root, case_root, [], "Post-Collection Export", log, seen))
+
+    if collect_mft:
+        rows.append(_collect_ntfs_raw_artifact(target_root, case_root, "$MFT", "$MFT.bin", ntfs_raw.copy_mft, log))
+
+    if collect_usnjrnl:
+        rows.append(_collect_ntfs_raw_artifact(target_root, case_root, "$UsnJrnl:$J (sample)", "UsnJrnl_J.bin", ntfs_raw.copy_usnjrnl, log))
 
     if rows:
         report.append_manifest(rows, case_root)
@@ -299,6 +331,7 @@ def run_deep_search_task(
         manifest_rows.extend(deep_search.export_prefetch_results(pf_hits, run_dir, log))
     deep_search.export_evtx_results(evtx_hits, run_dir, log)
     deep_search.export_other_results(other_hits, run_dir, log)
+    timeline_path = deep_search.export_timeline(pf_hits, evtx_hits, run_dir, log)
 
     criteria_lines = [
         f"Pattern Mode key: {pattern_mode_key} (case-sensitive: {case_sensitive})",
@@ -327,6 +360,7 @@ def run_deep_search_task(
         f"Other artifact matches: {len(other_hits)}",
         f"Cancelled early: {cancelled}",
         f"Results folder: {run_dir}",
+        f"Combined chronological timeline: {timeline_path or '(no timestamped hits to plot)'}",
     ]
     section_lines.extend(criteria_lines)
     report.append_section(case_root, f"POST-COLLECTION LOGS & DEEP SEARCH FINDINGS (Run {timestamp})", section_lines)

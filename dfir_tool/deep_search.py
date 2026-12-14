@@ -26,7 +26,7 @@ from . import evtx_search
 from .collector import ManifestRow
 from .evtx_search import EvtxHit, EvtxSearchCriteria, search_evtx_file
 from .filters import compile_term
-from .hashing import sha256_file
+from .hashing import hash_file_multi
 from .prefetch import PrefetchInfo, parse_prefetch
 
 ProgressCB = Optional[Callable[[str], None]]
@@ -251,9 +251,9 @@ def _new_row(category: str, label: str, src: str, dest: str) -> ManifestRow:
     ts = datetime.now(timezone.utc).isoformat()
     try:
         size = os.path.getsize(dest)
-        digest = sha256_file(dest)
+        hashes = hash_file_multi(dest)
         mtime = os.path.getmtime(dest)
-        return ManifestRow(category, label, src, dest, size, digest, "OK", "", ts, mtime)
+        return ManifestRow(category, label, src, dest, size, hashes["sha256"], "OK", "", ts, mtime, hashes["md5"], hashes["sha1"])
     except OSError as exc:
         return ManifestRow(category, label, src, dest, None, None, "ERROR", str(exc), ts)
 
@@ -401,4 +401,54 @@ def write_criteria_snapshot(run_dir: str, lines: List[str]) -> str:
     path = os.path.join(run_dir, "deep_search_criteria.txt")
     with open(path, "w", encoding="ascii", errors="replace", newline="\r\n") as f:
         f.write("\n".join(lines) + "\n")
+    return path
+
+
+def export_timeline(pf_hits: List[PrefetchHit], evtx_hits: List[EvtxHit], run_dir: str, progress_cb: ProgressCB = None) -> Optional[str]:
+    """
+    Merges every Prefetch and .evtx hit with a known timestamp into one
+    chronologically sorted CSV - triage is usually about building a
+    timeline, and without this the two hit sets would otherwise sit in
+    separate, unrelated files with no combined view.
+    """
+    entries = []
+    for h in pf_hits:
+        if h.effective_timestamp_utc:
+            entries.append(
+                (
+                    h.effective_timestamp_utc,
+                    "Prefetch",
+                    h.info.filename,
+                    h.info.exe_name_from_header or h.info.exe_name_from_filename or "",
+                    ", ".join(h.matched_terms),
+                    h.info.path,
+                )
+            )
+    for h in evtx_hits:
+        if h.time_created_utc:
+            entries.append(
+                (
+                    h.time_created_utc,
+                    "EVTX",
+                    f"EventID {h.event_id} ({h.provider})",
+                    next(iter(h.fields.values()), ""),
+                    ", ".join(h.matched_terms),
+                    f"{h.evtx_path} #record{h.record_number}",
+                )
+            )
+
+    if not entries:
+        return None
+
+    entries.sort(key=lambda e: e[0])
+    os.makedirs(run_dir, exist_ok=True)
+    path = os.path.join(run_dir, "Timeline.csv")
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["timestamp_utc", "source_type", "event", "detail", "matched_terms", "reference"])
+        for ts, source_type, event, detail, matched_terms, reference in entries:
+            writer.writerow([ts.isoformat(), source_type, event, detail, matched_terms, reference])
+
+    if progress_cb:
+        progress_cb(f"  [EXPORTED] {len(entries)}-entry chronological Timeline.csv -> {path}")
     return path

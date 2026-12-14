@@ -91,6 +91,7 @@ class DashboardPage(QWidget):
 
         self.content_layout.addWidget(self._build_header_card(
             case_id=data.get("case_id") or "(not specified)",
+            examiner=data.get("examiner") or "(not specified)",
             profile=data.get("profile_name", ""),
             target=data.get("target_root", ""),
             case_root=self.case_root,
@@ -133,6 +134,7 @@ class DashboardPage(QWidget):
         self._clear()
         self.content_layout.addWidget(self._build_header_card(
             case_id="(loaded from disk)",
+            examiner="(see Investigation_Summary.txt)",
             profile="(see Investigation_Summary.txt)",
             target="(see Investigation_Summary.txt)",
             case_root=case_root,
@@ -165,7 +167,7 @@ class DashboardPage(QWidget):
         lay.addWidget(val, 1)
         return row
 
-    def _build_header_card(self, case_id, profile, target, case_root, started, finished, duration) -> QWidget:
+    def _build_header_card(self, case_id, profile, target, case_root, started, finished, duration, examiner="(not specified)") -> QWidget:
         c = widgets.card()
         lay = QVBoxLayout(c)
         lay.setContentsMargins(20, 16, 20, 16)
@@ -175,11 +177,12 @@ class DashboardPage(QWidget):
         top.addWidget(widgets.section_title(f"Case: {case_id}", "file-text"))
         top.addStretch(1)
         copy_btn = widgets.ghost_button("Copy Case Info")
-        copy_text = f"Case ID: {case_id}\nProfile: {profile}\nTarget: {target}\nCase Folder: {case_root}\nStarted: {started}\nFinished: {finished}\nDuration: {duration}"
+        copy_text = f"Case ID: {case_id}\nExaminer: {examiner}\nProfile: {profile}\nTarget: {target}\nCase Folder: {case_root}\nStarted: {started}\nFinished: {finished}\nDuration: {duration}"
         copy_btn.clicked.connect(lambda: self._copy(copy_text, "Case info"))
         top.addWidget(copy_btn)
         lay.addLayout(top)
         lay.addWidget(widgets.hairline())
+        lay.addWidget(self._kv_row("Examiner / Analyst", examiner))
 
         lay.addWidget(self._kv_row("Incident Profile", profile))
         lay.addWidget(self._kv_row("Target Disk", target))

@@ -17,13 +17,12 @@ Design goals (DFIR-safety):
 import fnmatch
 import os
 import shutil
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional
 
 from .constants import ArtifactSpec, EXCLUDED_USER_DIRS
-from .hashing import sha256_file
+from .hashing import hash_file_multi
 
 ProgressCB = Optional[Callable[[str], None]]
 
@@ -43,6 +42,11 @@ class ManifestRow:
     # the destination copy by shutil.copy2. Populated only for OK rows; used
     # by the offline time-window filter. None for ERROR/SKIPPED rows.
     source_mtime_utc: Optional[float] = None
+    # MD5/SHA-1 alongside SHA-256 (computed together, single read pass) so
+    # this manifest can be cross-referenced against whichever hash a given
+    # threat-intel feed, blocklist, or NSRL-style known-file set uses.
+    md5: Optional[str] = None
+    sha1: Optional[str] = None
 
 
 @dataclass
@@ -104,20 +108,20 @@ def _copy_one_file(src: str, dest: str, category: str, label: str, progress_cb: 
     if seen is not None and norm_src in seen:
         prior = seen[norm_src]
         _log(progress_cb, f"  [DUPLICATE] {src} (already collected under '{prior.category}')")
-        return ManifestRow(category, label, src, prior.destination_path, prior.size_bytes, prior.sha256, "DUPLICATE", f"Same file already collected under category '{prior.category}'", ts, prior.source_mtime_utc)
+        return ManifestRow(category, label, src, prior.destination_path, prior.size_bytes, prior.sha256, "DUPLICATE", f"Same file already collected under category '{prior.category}'", ts, prior.source_mtime_utc, prior.md5, prior.sha1)
 
     try:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy2(src, dest)
         size = os.path.getsize(dest)
-        digest = sha256_file(dest)
+        hashes = hash_file_multi(dest)
         mtime = os.path.getmtime(dest)
         _log(progress_cb, f"  [OK] {src}")
-        row = ManifestRow(category, label, src, dest, size, digest, "OK", "", ts, mtime)
+        row = ManifestRow(category, label, src, dest, size, hashes["sha256"], "OK", "", ts, mtime, hashes["md5"], hashes["sha1"])
         if seen is not None:
             seen[norm_src] = row
         return row
-    except (PermissionError, OSError) as exc:
+    except OSError as exc:
         _log(progress_cb, f"  [ERROR] {src} -> {exc}")
         return ManifestRow(category, label, src, dest, None, None, "ERROR", str(exc), ts)
 
@@ -161,28 +165,78 @@ def _collect_glob(src_dir: str, dest_dir: str, pattern: str, recursive: bool, ca
     return rows
 
 
+def _has_wildcard_dir_component(rel_path: str) -> bool:
+    """True if any DIRECTORY component (not the final one) of rel_path has
+    a glob char - e.g. Firefox's randomized profile folder name in
+    'AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\*\\places.sqlite'."""
+    dirname = os.path.dirname(rel_path)
+    return any(ch in dirname for ch in "*?[]")
+
+
+def _resolve_wildcard_dirs(base_dir: str, rel_path: str) -> List[str]:
+    """
+    Expands a rel_path whose directory portion contains a wildcard
+    component into every concrete matching path under base_dir, leaving
+    the final path component (filename or glob pattern) untouched - that
+    part is still handled by the normal file/dir/glob `kind` logic.
+    Returns [] if nothing matches (same as any other "not found" case).
+    """
+    *dir_parts, last_part = rel_path.replace("/", "\\").split("\\")
+    current = [base_dir]
+    for part in dir_parts:
+        if any(ch in part for ch in "*?[]"):
+            next_current = []
+            for cur in current:
+                try:
+                    entries = os.listdir(cur)
+                except OSError:
+                    continue
+                for entry in entries:
+                    full = os.path.join(cur, entry)
+                    if os.path.isdir(full) and fnmatch.fnmatch(entry, part):
+                        next_current.append(full)
+            current = next_current
+        else:
+            current = [os.path.join(cur, part) for cur in current]
+    return [os.path.join(cur, last_part) for cur in current]
+
+
 def collect_spec(spec: ArtifactSpec, target_root: str, case_root: str, user_profiles: List[str], category: str, progress_cb: ProgressCB, seen: Optional[Dict[str, ManifestRow]] = None) -> List[ManifestRow]:
     rows = []
     bases = []
     if spec.per_user:
         for user_path in user_profiles:
             username = os.path.basename(user_path.rstrip("\\/"))
-            bases.append((os.path.join(user_path, spec.rel_path), os.path.join(case_root, spec.subfolder, username)))
+            bases.append((user_path, spec.rel_path, os.path.join(case_root, spec.subfolder, username)))
     else:
-        bases.append((os.path.join(target_root, spec.rel_path), os.path.join(case_root, spec.subfolder)))
+        bases.append((target_root, spec.rel_path, os.path.join(case_root, spec.subfolder)))
 
-    for src, dest_dir in bases:
-        if spec.kind == "file":
-            if os.path.isfile(src):
-                dest = os.path.join(dest_dir, os.path.basename(src))
-                rows.append(_copy_one_file(src, dest, category, spec.label, progress_cb, seen))
-            elif not spec.optional:
-                rows.append(ManifestRow(category, spec.label, src, "", None, None, "SKIPPED", "File not found", datetime.now(timezone.utc).isoformat()))
-        elif spec.kind == "dir":
-            leaf = os.path.basename(src.rstrip("\\/")) or "root"
-            rows.extend(_collect_dir(src, os.path.join(dest_dir, leaf), category, spec.label, progress_cb, seen))
-        elif spec.kind == "glob":
-            rows.extend(_collect_glob(src, dest_dir, spec.pattern or "*", spec.recursive, category, spec.label, progress_cb, seen))
+    for base_dir, rel_path, dest_dir in bases:
+        if _has_wildcard_dir_component(rel_path):
+            srcs = _resolve_wildcard_dirs(base_dir, rel_path)
+        else:
+            srcs = [os.path.join(base_dir, rel_path)]
+
+        for src in srcs:
+            # A wildcard dir component can match more than one concrete
+            # folder (e.g. two Firefox profiles) - disambiguate the
+            # destination with the resolved match's own folder name so
+            # multiple matches never overwrite each other.
+            resolved_dest_dir = dest_dir
+            if _has_wildcard_dir_component(rel_path):
+                resolved_dest_dir = os.path.join(dest_dir, os.path.basename(os.path.dirname(src)))
+
+            if spec.kind == "file":
+                if os.path.isfile(src):
+                    dest = os.path.join(resolved_dest_dir, os.path.basename(src))
+                    rows.append(_copy_one_file(src, dest, category, spec.label, progress_cb, seen))
+                elif not spec.optional:
+                    rows.append(ManifestRow(category, spec.label, src, "", None, None, "SKIPPED", "File not found", datetime.now(timezone.utc).isoformat()))
+            elif spec.kind == "dir":
+                leaf = os.path.basename(src.rstrip("\\/")) or "root"
+                rows.extend(_collect_dir(src, os.path.join(resolved_dest_dir, leaf), category, spec.label, progress_cb, seen))
+            elif spec.kind == "glob":
+                rows.extend(_collect_glob(src, resolved_dest_dir, spec.pattern or "*", spec.recursive, category, spec.label, progress_cb, seen))
     return rows
 
 
