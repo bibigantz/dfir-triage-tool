@@ -341,14 +341,34 @@ Artifacts Exported / Post-Collection Deep Search Findings.
 
 ```
 pip install pyinstaller
-pyinstaller --onefile --windowed --name DFIR-Triage-Tool --collect-submodules Evtx main.py
+pyinstaller --onefile --windowed --name DFIR-Triage-Tool ^
+  --icon "dfir_tool\ui\assets\icon.ico" ^
+  --add-data "dfir_tool\ui\assets\icon.png;dfir_tool\ui\assets" ^
+  --collect-submodules Evtx ^
+  main.py
 ```
 
+(`--add-data` source paths are resolved relative to the `.spec` file, not
+the working directory, if you pass `--specpath` - use an absolute path
+there if so.) The `--exclude-module` flags for `PySide6.QtWebEngine*`,
+`QtPdf*`, `QtQml`/`QtQuick*`, `QtNetwork`, `QtMultimedia*`, etc. are
+optional but keep the `.exe` down to ~45 MB instead of ~150+ MB, since
+this app never uses any of them.
+
 The resulting `dist\DFIR-Triage-Tool.exe` needs no Python installation on
-the target machine. The Sysinternals folder lookup resolves relative to
-the actual `.exe` location (via `sys.executable`) when frozen, not the
-one-shot PyInstaller temp extraction directory, so drop a `Sysinternals`
-folder next to the `.exe` exactly as you would when running from source.
+the target machine, has the app icon embedded, and shows it in its
+title bar/taskbar entry at runtime (`dfir_tool/ui/resources.py` resolves
+the bundled icon correctly whether running from source or frozen). The
+Sysinternals folder lookup is a separate, intentional case: it resolves
+relative to the actual `.exe` location (via `sys.executable`) when
+frozen, not the one-shot PyInstaller temp extraction directory, so drop
+a `Sysinternals` folder next to the `.exe` exactly as you would when
+running from source.
+
+To regenerate the icon itself (a disk + magnifying glass mark in the
+app's accent color): `python scripts/generate_icon.py` (requires
+PySide6 + Pillow) - writes `dfir_tool/ui/assets/icon.png` and
+`icon.ico`.
 
 ## Design notes / safety
 
